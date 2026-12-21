@@ -151,6 +151,13 @@
   .err-msg{color:var(--danger);font-size:12.5px;margin-top:8px;display:none;}
   .divider{border:none;border-top:1px solid var(--border);margin:18px 0;}
   .small-note{font-size:11px;color:var(--text-dim);line-height:1.5;margin-top:10px;}
+  .addr-card{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent2);border-radius:12px;padding:13px 16px;margin:0 0 16px;}
+  .addr-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.6px;color:var(--accent2);margin-bottom:6px;font-family:'IBM Plex Mono',monospace;display:flex;align-items:center;gap:6px;}
+  .addr-text{font-size:13.5px;line-height:1.5;color:var(--text);display:flex;align-items:flex-start;gap:4px;}
+  .addr-sub{font-size:12px;color:var(--text-dim);margin-top:6px;font-family:'IBM Plex Mono',monospace;}
+  .addr-actions{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;}
+  .addr-card.none{border-left-color:var(--border);}
+  .addr-card.none .addr-text{color:var(--text-dim);font-style:italic;}
 </style>
 </head>
 <body>
@@ -179,10 +186,16 @@
         <p>Search a hub. Get every level, instantly.</p>
       </div>
     </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <button class="admin-btn" id="addrOpenBtn">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      Update addresses
+    </button>
     <button class="admin-btn" id="adminOpenBtn">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
       Update data
     </button>
+    </div>
   </div>
 
   <div class="status-strip">
@@ -227,6 +240,7 @@
     </div>
 
     <div id="uploadStage" style="display:none;">
+      <div id="excelSec">
       <h3>Update directory data</h3>
       <p class="sub">Upload the master Excel file — it must contain a "Hubs" sheet, a "Mother Hubs" sheet, a "Central Hubs" sheet, a "Satellite Hubs" sheet, and a "First Mile" sheet.</p>
 
@@ -238,6 +252,21 @@
 
       <div class="btn-row">
         <button class="btn btn-ghost" id="previewOnlyBtn" disabled>Preview on my screen only</button>
+      </div>
+      </div>
+
+      <div id="addrSec" style="display:none;">
+      <h3>Update hub addresses</h3>
+      <p class="sub" style="margin-bottom:10px;">Upload the Facility Mapper CSV (unzipped). Any facility name can then be searched for its address.</p>
+      <div class="file-drop" id="addrDrop">
+        <input type="file" id="addrInput" accept=".csv">
+        <div>📍 Click to choose Facility Mapper CSV</div>
+        <div class="fname" id="addrName"></div>
+      </div>
+      <label style="display:flex;gap:8px;align-items:center;font-size:12px;margin:8px 0;"><input type="checkbox" id="addrPartners"> Include PARTNER_CENTRE (~148k seller points, makes file ~4x bigger)</label>
+      <div class="btn-row">
+        <button class="btn btn-ghost" id="previewAddrBtn" disabled>Preview on my screen only</button>
+      </div>
       </div>
 
       <hr class="divider">
@@ -255,6 +284,7 @@
       <div class="btn-row">
         <button class="btn btn-ghost" id="uploadCancelBtn">Close</button>
         <button class="btn btn-primary" id="publishBtn" disabled>Publish for everyone</button>
+        <button class="btn btn-primary" id="publishAddrBtn" style="display:none;" disabled>Publish addresses</button>
       </div>
       <p class="small-note">The token travels straight from your browser to GitHub's API over HTTPS — it never touches any other server. Use a fine-grained token scoped to only this repo with "Contents: Read and write" permission, and revoke it after use if you like.</p>
     </div>
@@ -267,6 +297,10 @@
 // To change it: hash your new passcode with SHA-256 and paste the hex digest below.
 const PASSCODE_HASH = "cb36b76d78c0e6779c39dd1819d9124e73dfce207bfb1b90b9d0feb1aaec49f0";
 const DATA_URL = "./data.json"; // fetched fresh on every load (cache-busted)
+const ADDR_URL = "./addresses.json"; // hub addresses, keyed by lower-case hub name
+let ADDR = {};
+let pendingAddr = null;
+let FAC = null; // facility names not in the escalation directory
 
 /* ============ STATE ============ */
 let DB = { meta:{}, hubs:[], motherHubs:[], centralHubs:[], satelliteHubs:[], firstMile:[] };
@@ -317,6 +351,11 @@ async function loadData(){
     DB = {meta:{lastUpdated:null}, hubs:[], motherHubs:[], centralHubs:[], satelliteHubs:[], firstMile:[]};
   }
   renderStatus();
+  // Hub addresses live in a separate file; if it is missing the page still works, just without addresses.
+  try{
+    const ar = await fetch(ADDR_URL + '?t=' + Date.now());
+    if(ar.ok){ ADDR = await ar.json(); FAC = null; }
+  }catch(e){ ADDR = {}; }
 }
 function renderStatus(){
   const upd = DB.meta && DB.meta.lastUpdated ? new Date(DB.meta.lastUpdated) : null;
@@ -341,16 +380,30 @@ function allNames(){
   const fms = (DB.firstMile||[]).map(f=>({name:f.hub, type:'firstmile'}));
   return [...mhs, ...centrals, ...sats, ...fms, ...hubs];
 }
+function facNames(){
+  if(FAC) return FAC;
+  const dir = new Set(allNames().map(n=>String(n.name||'').toLowerCase()));
+  FAC = [];
+  for(const k in ADDR){ if(!dir.has(k)) FAC.push({name: ADDR[k].n || k, lower:k, type:'facility'}); }
+  return FAC;
+}
+function findNames(q, limit){
+  const out = allNames().filter(n=>n.name && n.name.toLowerCase().includes(q)).slice(0,limit);
+  if(out.length < limit){
+    for(const f of facNames()){ if(f.lower.includes(q)){ out.push(f); if(out.length>=limit) break; } }
+  }
+  return out;
+}
 searchInput.addEventListener('input', ()=>{
   const q = searchInput.value.trim().toLowerCase();
   activeIdx = -1;
   if(!q){ suggestBox.classList.remove('open'); return; }
-  const matches = allNames().filter(n=>n.name && n.name.toLowerCase().includes(q)).slice(0,12);
+  const matches = findNames(q, 12);
   if(!matches.length){ suggestBox.classList.remove('open'); return; }
   suggestBox.innerHTML = matches.map((m,i)=>`
     <div class="suggest-item" data-idx="${i}" data-name="${esc(m.name)}" data-type="${m.type}">
       <span>${esc(m.name)}</span>
-      <span class="suggest-tag">${({motherhub:'Mother Hub',centralhub:'Central Hub',satellitehub:'Satellite Hub',firstmile:'First Mile'})[m.type] || 'Hub'}</span>
+      <span class="suggest-tag">${({motherhub:'Mother Hub',centralhub:'Central Hub',satellitehub:'Satellite Hub',firstmile:'First Mile',facility:'Facility'})[m.type] || 'Hub'}</span>
     </div>`).join('');
   suggestBox.classList.add('open');
   [...suggestBox.children].forEach(el=>{
@@ -369,12 +422,9 @@ searchInput.addEventListener('keydown', (e)=>{
     if(activeIdx>=0 && items[activeIdx]){ items[activeIdx].click(); }
     else{
       const q = searchInput.value.trim().toLowerCase();
-      const exact = allNames().find(n=>n.name && n.name.toLowerCase()===q);
-      if(exact) renderResult(exact.name, exact.type);
-      else{
-        const partial = allNames().find(n=>n.name && n.name.toLowerCase().includes(q));
-        if(partial) renderResult(partial.name, partial.type);
-      }
+      const m = findNames(q, 2000);
+      const hit = m.find(n=>String(n.name).toLowerCase()===q) || m[0];
+      if(hit) renderResult(hit.name, hit.type);
       suggestBox.classList.remove('open');
     }
   }else if(e.key === 'Escape'){ suggestBox.classList.remove('open'); }
@@ -402,6 +452,11 @@ function renderResult(name, type){
   }else if(type === 'firstmile'){
     const f = (DB.firstMile||[]).find(v=>v.hub === name);
     area.innerHTML = hubHTML(f, 'First Mile');
+  }else if(type === 'facility'){
+    area.innerHTML = `<div style="animation:resultIn .5s cubic-bezier(.2,.8,.2,1) both;">
+      <div class="result-head"><h2>${esc(name)}</h2><span class="result-type">Facility</span></div>
+      ${addressHTML(name)}
+      <div class="addr-card none"><div class="addr-text">No escalation contacts in the directory for this facility.</div></div></div>`;
   }else{
     const h = (DB.hubs||[]).find(x=>x.hub === name);
     area.innerHTML = hubHTML(h, 'Hub');
@@ -435,6 +490,21 @@ function rung(num, label, nameVal, mailVal, phoneVal){
       </div>
     </div>`;
 }
+function addressHTML(name){
+  const e = ADDR[String(name||'').trim().toLowerCase()];
+  const pin = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>`;
+  if(!e) return `<div class="addr-card none"><div class="addr-label">${pin}Address</div><div class="addr-text">Address not available for this hub.</div></div>`;
+  const place = [e.c, e.s].filter(Boolean).join(', ') + (e.p ? ' – ' + e.p : '');
+  const kind = e.t ? e.t.replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase()) : '';
+  const full = [e.a, place].filter(Boolean).join(', ');
+  const map = e.la ? `<a class="contact-link" href="https://www.google.com/maps?q=${esc(e.la)},${esc(e.lo)}" target="_blank" rel="noopener"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>Open in Maps</a>` : '';
+  return `<div class="addr-card">
+    <div class="addr-label">${pin}Address${kind ? ' · ' + esc(kind) : ''}</div>
+    <div class="addr-text"><span>${esc(e.a || place)}</span>${copyBtn(full)}</div>
+    ${e.a && place ? `<div class="addr-sub">${esc(place)}</div>` : ''}
+    ${map ? `<div class="addr-actions">${map}</div>` : ''}
+  </div>`;
+}
 function hubHTML(h, badgeLabel='Hub'){
   if(!h) return emptyState();
   return `
@@ -443,6 +513,7 @@ function hubHTML(h, badgeLabel='Hub'){
       <h2>${esc(h.hub)}</h2>
       <span class="result-type">${esc(badgeLabel)}</span>
     </div>
+    ${addressHTML(h.hub)}
     <div class="ladder">
       ${rung(1,'Level 1 — HI / TL / HMT', h.l1_name, h.l1_mail, h.l1_phone)}
       ${rung(2,'Level 2 — AM / Area Manager', h.l2_name, h.l2_mail, h.l2_phone)}
@@ -469,6 +540,7 @@ function zoneTeamHTML(m, badgeLabel){
       <h2>${esc(m.hub)}</h2>
       <span class="result-type">${esc(badgeLabel)}</span>
     </div>
+    ${addressHTML(m.hub)}
     <div class="mh-grid">
       ${mhCard('Zone', m.zone, null)}
       ${mhCard('Zonal Manager (ZM)', m.zm_name, m.zm_mail)}
@@ -500,13 +572,21 @@ const adminOverlay = document.getElementById('adminOverlay');
 const passStage = document.getElementById('passStage');
 const uploadStage = document.getElementById('uploadStage');
 
-document.getElementById('adminOpenBtn').onclick = ()=>{
+let adminMode = 'excel';
+function openAdmin(mode){
+  adminMode = mode;
+  document.getElementById('excelSec').style.display = mode==='excel' ? 'block' : 'none';
+  document.getElementById('addrSec').style.display = mode==='addr' ? 'block' : 'none';
+  document.getElementById('publishBtn').style.display = mode==='excel' ? '' : 'none';
+  document.getElementById('publishAddrBtn').style.display = mode==='addr' ? '' : 'none';
   adminOverlay.classList.add('open');
   passStage.style.display = 'block';
   uploadStage.style.display = 'none';
   document.getElementById('passInput').value = '';
   document.getElementById('passErr').style.display = 'none';
-};
+}
+document.getElementById('adminOpenBtn').onclick = ()=>openAdmin('excel');
+document.getElementById('addrOpenBtn').onclick = ()=>openAdmin('addr');
 function closeAdmin(){ adminOverlay.classList.remove('open'); }
 document.getElementById('adminCloseBtn').onclick = closeAdmin;
 document.getElementById('passCancelBtn').onclick = closeAdmin;
@@ -547,6 +627,67 @@ fileInput.onchange = ()=>{
   };
   reader.readAsArrayBuffer(f);
 };
+
+/* facility CSV -> compact address map (streamed; handles quotes/multiline) */
+async function parseFacilityCsv(file, includePartners, onProgress){
+  const dec = new TextDecoder('utf-8'); const rd = file.stream().getReader();
+  const out = {}; let hdr = null, ix = {}, row = [], f = '', inQ = false, prevQ = false, done = 0;
+  const nul = v => { v = String(v||'').trim(); return /^(null|none|nan|n\/a)$/i.test(v) ? '' : v; };
+  const title = v => v.toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
+  function endRow(){
+    row.push(f); f = '';
+    if(!hdr){ hdr = row.map(h=>h.trim().toLowerCase()); hdr.forEach((h,i)=>ix[h]=i); }
+    else if(row.length > 1){
+      const g = k => nul(row[ix[k]]);
+      const name = g('facility_name'), type = g('type');
+      if(name && (includePartners || type !== 'PARTNER_CENTRE')){
+        const a = [g('address_line1'),g('address_line2'),g('landmark'),g('area')].filter(Boolean).join(', ');
+        const e = {n:name, a, c:title(g('city')), s:title(g('state')), p:g('postal_code'), t:type};
+        const la = parseFloat(g('latitude')), lo = parseFloat(g('longitude'));
+        if(Math.abs(la)>0.001 && Math.abs(lo)>0.001){ e.la = g('latitude'); e.lo = g('longitude'); }
+        const k = name.toLowerCase(), old = out[k];
+        if(!old || (!old.a && a)) out[k] = e;
+      }
+    }
+    row = [];
+  }
+  function feed(t){
+    for(let i=0;i<t.length;i++){
+      const ch = t[i];
+      if(inQ){
+        if(ch === '"'){ if(t[i+1] === '"'){ f += '"'; i++; } else inQ = false; }
+        else f += ch;
+      }else if(ch === '"') inQ = true;
+      else if(ch === ',') { row.push(f); f = ''; }
+      else if(ch === '\n') endRow();
+      else if(ch !== '\r') f += ch;
+    }
+  }
+  for(;;){
+    const {done:d, value} = await rd.read();
+    if(d) break;
+    feed(dec.decode(value, {stream:true}));
+    done += value.length; if(onProgress) onProgress(Math.round(done/file.size*100));
+  }
+  feed(dec.decode()); if(f || row.length) endRow();
+  if(!ix.facility_name) throw new Error('facility_name column not found — is this the Facility Mapper CSV?');
+  return out;
+}
+const addrInput = document.getElementById('addrInput');
+document.getElementById('addrDrop').onclick = ()=>addrInput.click();
+async function loadAddrFile(){
+  const f = addrInput.files[0]; if(!f) return;
+  document.getElementById('addrName').textContent = f.name + ' — reading…';
+  try{
+    pendingAddr = await parseFacilityCsv(f, document.getElementById('addrPartners').checked,
+      p=>{ document.getElementById('addrName').textContent = f.name + ' — reading ' + p + '%'; });
+    document.getElementById('addrName').textContent = f.name + ' — ' + Object.keys(pendingAddr).length.toLocaleString() + ' facilities ready';
+    document.getElementById('publishAddrBtn').disabled = false;
+    document.getElementById('previewAddrBtn').disabled = false;
+  }catch(err){ pendingAddr = null; document.getElementById('addrName').textContent = ''; toast('Could not read CSV: ' + err.message); }
+}
+addrInput.onchange = loadAddrFile;
+document.getElementById('addrPartners').onchange = ()=>{ if(addrInput.files[0]) loadAddrFile(); };
 
 function sheetToRows(wb, nameGuesses, excludeNames){
   const excl = excludeNames || [];
@@ -624,73 +765,68 @@ function parseWorkbook(wb){
 
 document.getElementById('previewOnlyBtn').onclick = ()=>{
   if(!pendingParsed) return;
-  DB = {
-    meta:{ lastUpdated: new Date().toISOString(), note:'local preview only' },
-    hubs: pendingParsed.hubs,
-    motherHubs: pendingParsed.motherHubs,
-    centralHubs: pendingParsed.centralHubs,
-    satelliteHubs: pendingParsed.satelliteHubs,
-    firstMile: pendingParsed.firstMile
-  };
-  renderStatus();
-  closeAdmin();
+  DB = buildDB(); FAC = null;
+  renderStatus(); closeAdmin();
   toast('Loaded on your screen only — not published yet');
 };
+document.getElementById('previewAddrBtn').onclick = ()=>{
+  if(!pendingAddr) return;
+  ADDR = pendingAddr; FAC = null; closeAdmin();
+  toast('Addresses loaded on your screen only — not published yet');
+};
+function buildDB(){
+  const P = pendingParsed;
+  return {
+    meta:{ lastUpdated: new Date().toISOString(), hubCount: P.hubs.length, motherHubCount: P.motherHubs.length, centralHubCount: P.centralHubs.length, satelliteHubCount: P.satelliteHubs.length, firstMileCount: P.firstMile.length },
+    hubs: P.hubs, motherHubs: P.motherHubs, centralHubs: P.centralHubs, satelliteHubs: P.satelliteHubs, firstMile: P.firstMile
+  };
+}
 
 /* publish to GitHub */
-document.getElementById('publishBtn').onclick = async ()=>{
-  if(!pendingParsed) return;
+async function putFile(repo, token, path, obj){
+  const apiUrl = `https://api.github.com/repos/${repo}/contents/${path}`;
+  const H = { Authorization:`Bearer ${token}`, Accept:'application/vnd.github+json' };
+  let sha;
+  const g = await fetch(apiUrl, { headers:H });
+  if(g.ok){ sha = (await g.json()).sha; }
+  const blob = new Blob([JSON.stringify(obj)], {type:'application/json'});
+  const content = await new Promise((res, rej)=>{
+    const r = new FileReader();
+    r.onload = ()=>res(String(r.result).split(',')[1]);
+    r.onerror = ()=>rej(r.error);
+    r.readAsDataURL(blob);
+  });
+  const put = await fetch(apiUrl, { method:'PUT', headers:H,
+    body: JSON.stringify({ message:`Update ${path} — ${new Date().toISOString()}`, content, sha }) });
+  if(!put.ok){ const j = await put.json().catch(()=>({})); throw new Error(path + ': ' + (j.message || put.statusText)); }
+}
+async function publishWith(btn, label, work){
   const repo = document.getElementById('repoInput').value.trim();
   const token = document.getElementById('tokenInput').value.trim();
   const errEl = document.getElementById('publishErr');
   errEl.style.display = 'none';
-  if(!repo || !token){
-    errEl.textContent = 'Enter both the repo and a token.';
-    errEl.style.display = 'block';
-    return;
-  }
-  const btn = document.getElementById('publishBtn');
+  if(!repo || !token){ errEl.textContent = 'Enter both the repo and a token.'; errEl.style.display = 'block'; return; }
   btn.disabled = true; btn.textContent = 'Publishing…';
   try{
-    const path = 'data.json';
-    const apiUrl = `https://api.github.com/repos/${repo}/contents/${path}`;
-    // get current sha (if file exists)
-    let sha = undefined;
-    const getRes = await fetch(apiUrl, { headers:{ Authorization:`Bearer ${token}`, Accept:'application/vnd.github+json' }});
-    if(getRes.ok){ const j = await getRes.json(); sha = j.sha; }
-
-    const newData = {
-      meta:{ lastUpdated: new Date().toISOString(), hubCount: pendingParsed.hubs.length, motherHubCount: pendingParsed.motherHubs.length, centralHubCount: pendingParsed.centralHubs.length, satelliteHubCount: pendingParsed.satelliteHubs.length, firstMileCount: pendingParsed.firstMile.length },
-      hubs: pendingParsed.hubs,
-      motherHubs: pendingParsed.motherHubs,
-      centralHubs: pendingParsed.centralHubs,
-      satelliteHubs: pendingParsed.satelliteHubs,
-      firstMile: pendingParsed.firstMile
-    };
-    const content = btoa(unescape(encodeURIComponent(JSON.stringify(newData, null, 2))));
-
-    const putRes = await fetch(apiUrl, {
-      method:'PUT',
-      headers:{ Authorization:`Bearer ${token}`, Accept:'application/vnd.github+json' },
-      body: JSON.stringify({
-        message: `Update hub directory data — ${new Date().toISOString()}`,
-        content, sha
-      })
-    });
-    if(!putRes.ok){
-      const j = await putRes.json().catch(()=>({}));
-      throw new Error(j.message || putRes.statusText);
-    }
-    DB = newData;
-    renderStatus();
+    await work(repo, token);
+    FAC = null; renderStatus();
     toast('Published! Everyone will see this on next load.');
     closeAdmin();
   }catch(err){
-    errEl.textContent = 'Publish failed: ' + err.message;
-    errEl.style.display = 'block';
-  }finally{
-    btn.disabled = false; btn.textContent = 'Publish for everyone';
-  }
+    errEl.textContent = 'Publish failed: ' + err.message; errEl.style.display = 'block';
+  }finally{ btn.disabled = false; btn.textContent = label; }
+}
+document.getElementById('publishBtn').onclick = ()=>{
+  if(!pendingParsed) return;
+  publishWith(document.getElementById('publishBtn'), 'Publish for everyone', async (repo, token)=>{
+    const d = buildDB(); await putFile(repo, token, 'data.json', d); DB = d;
+  });
+};
+document.getElementById('publishAddrBtn').onclick = ()=>{
+  if(!pendingAddr) return;
+  publishWith(document.getElementById('publishAddrBtn'), 'Publish addresses', async (repo, token)=>{
+    await putFile(repo, token, 'addresses.json', pendingAddr); ADDR = pendingAddr;
+  });
 };
 
 /* ============ VIEW ACCESS GATE ============ */
